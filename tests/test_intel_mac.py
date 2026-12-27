@@ -2,8 +2,11 @@
 its hash-locked source (PyPI has no Intel Mac wheel since 49), and a release
 that carries it beside the Apple silicon DMG."""
 
+import base64
+import hashlib
 import importlib.util
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -79,6 +82,32 @@ def test_build_env_is_static_isolated_and_leaves_no_build_path(tmp_path, monkeyp
     assert env["PATH"].startswith(str(tmp_path / "venv" / "bin"))
     plist = (ROOT / "app/Resources/Freefall-Info.plist").read_text(encoding="utf-8")
     assert f"<key>LSMinimumSystemVersion</key>\n\t<string>{env['MACOSX_DEPLOYMENT_TARGET']}</string>" in plist
+
+
+def test_the_wheel_names_no_build_path_and_its_record_still_matches(tmp_path):
+    # The first Intel build stopped here: maturin's SBOM held the build folder.
+    work = tmp_path / "work"
+    info = "cryptography-1.dist-info"
+    sbom = f'{{"ref": "path+file://{work}/src"}}'.encode()
+    files = {"cryptography/a.py": b"a = 1\n", f"{info}/sboms/rust.json": sbom}
+
+    def row(name, data):
+        return (
+            f"{name},sha256={base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode()},{len(data)}"
+        )
+
+    wheel = tmp_path / "cryptography-1-cp313-abi3-macosx_14_0_x86_64.whl"
+    with zipfile.ZipFile(wheel, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+        z.writestr(f"{info}/RECORD", "\n".join([*(row(n, d) for n, d in files.items()), f"{info}/RECORD,,"]) + "\n")
+    intel.hide_build_path(wheel, work)
+    with zipfile.ZipFile(wheel) as z:
+        got = {n: z.read(n) for n in z.namelist()}
+    assert got[f"{info}/sboms/rust.json"] == b'{"ref": "path+file:///build/src"}'
+    assert got["cryptography/a.py"] == files["cryptography/a.py"]
+    record = got.pop(f"{info}/RECORD").decode().splitlines()
+    assert record == [*(row(n, d) for n, d in got.items()), f"{info}/RECORD,,"]
 
 
 def test_openssl_never_loads_a_config_file_or_modules():

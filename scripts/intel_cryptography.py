@@ -16,11 +16,14 @@ When cryptography is bumped in pyproject.toml, bump OPENSSL here too.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import os
 import re
 import shutil
 import subprocess
 import tarfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -104,6 +107,28 @@ def build_openssl(tarball: Path, work: Path) -> Path:
     return stage / "usr" / "local"
 
 
+def hide_build_path(wheel: Path, work: Path) -> None:
+    """maturin's SBOM names the crates by their path in `work`: write /build
+    instead, as in the binary, and keep the wheel's RECORD right."""
+    with zipfile.ZipFile(wheel) as z:
+        files = [(i, z.read(i)) for i in z.infolist()]
+    rows = {}
+    for n, (info, data) in enumerate(files):
+        if "/sboms/" in info.filename and str(work).encode() in data:
+            data = data.replace(str(work).encode(), b"/build")
+            files[n] = (info, data)
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+            rows[info.filename] = f"{info.filename},sha256={digest},{len(data)}"
+    tmp = wheel.with_suffix(".tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        for info, data in files:
+            if info.filename.endswith(".dist-info/RECORD"):
+                lines = data.decode("utf-8").splitlines()
+                data = "".join(rows.get(ln.split(",", 1)[0], ln) + "\n" for ln in lines).encode("utf-8")
+            z.writestr(info, data)
+    tmp.replace(wheel)
+
+
 def build_wheel(py: Path, openssl_tarball: Path, lock: Path, work: Path) -> Path:
     """The cryptography wheel for `py`, built inside `work`."""
     if shutil.which("cargo") is None:
@@ -134,4 +159,5 @@ def build_wheel(py: Path, openssl_tarball: Path, lock: Path, work: Path) -> Path
     found = list(wheels.glob("cryptography-*.whl"))
     if len(found) != 1:
         raise SystemExit(f"error: expected one cryptography wheel, found {[p.name for p in found]}")
+    hide_build_path(found[0], work)
     return found[0]
