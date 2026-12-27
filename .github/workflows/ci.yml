@@ -7,8 +7,7 @@ name: CI
 
 on:
   push:
-    # The second branch is temporary, for the first Intel DMG builds: remove before merging.
-    branches: [main, claude/stoic-wright-1lusx7]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
