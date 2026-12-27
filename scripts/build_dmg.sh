@@ -1,14 +1,17 @@
 #!/bin/sh
 # Build dist/Freefall.dmg: Freefall.app with its brain inside, for a Mac with
-# no Command Line Tools, no Python and no clone (macOS 14+, Apple silicon).
+# no Command Line Tools, no Python and no clone (macOS 14+). The DMG is for the
+# kind of Mac it is built on: Apple silicon, or Intel on an Intel Mac.
 #
 #   scripts/build_dmg.sh             build, sign, and notarize when credentials are set
 #   scripts/build_dmg.sh --check     then run scripts/check_dmg.sh on the result
 #
 # The build machine needs what `make app` needs (Command Line Tools with
 # Swift 6, Python 3.11+ to run the helper) plus network for the pinned runtime
-# and the pinned wheels. Signing and notarization are driven by environment
-# variables (names only below, values never printed):
+# and the pinned wheels. An Intel Mac also needs Rust (https://rustup.rs): it
+# builds cryptography from source (scripts/intel_cryptography.py).
+# Signing and notarization are driven by environment variables (names only
+# below, values never printed):
 #
 #   FREEFALL_SIGN_ID          "Developer ID Application: Name (TEAMID)", in the login keychain
 #   FREEFALL_NOTARY_PROFILE   notarytool keychain profile (xcrun notarytool store-credentials NAME)
@@ -27,7 +30,7 @@ CHECK=0
 for arg in "$@"; do
   case "$arg" in
     --check) CHECK=1 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg (see --help)"; exit 2 ;;
   esac
 done
@@ -37,7 +40,12 @@ fail() { printf '\nerror: %s\n' "$1" >&2; exit 1; }
 START=$(date +%s)
 
 [ "$(uname -s)" = Darwin ] || fail "the DMG is built on macOS"
-[ "$(uname -m)" = arm64 ] || fail "the bundled runtime is Apple silicon only for now; build on an Apple silicon Mac"
+ARCH="$(uname -m)"
+case "$ARCH" in
+  arm64) ;;
+  x86_64) command -v cargo >/dev/null 2>&1 || fail "an Intel DMG needs Rust on this build machine: https://rustup.rs" ;;
+  *) fail "no bundled runtime for $ARCH" ;;
+esac
 command -v swift >/dev/null 2>&1 || fail "Swift is missing on this build machine: xcode-select --install"
 
 pick_python() {
@@ -75,7 +83,7 @@ strip -S "$APP/Contents/MacOS/Freefall"
 
 # ---------------------------------------------------------------- brain
 step "Bundled brain (pinned runtime and dependencies)"
-"$HOST_PY" "$HELPER" stage --app "$APP" --cache "$WORK/cache"
+"$HOST_PY" "$HELPER" stage --app "$APP" --cache "$WORK/cache" --arch "$ARCH"
 
 step "Signature"
 "$HOST_PY" "$HELPER" sign --app "$APP" --identity "$IDENTITY" --work "$WORK"

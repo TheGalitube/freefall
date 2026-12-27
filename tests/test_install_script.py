@@ -297,12 +297,64 @@ def test_linux_other_arch_is_refused(tmp_path, linux_release):
     assert r.returncode != 0 and "x86_64" in r.stderr
 
 
-def test_macos_intel_is_refused_before_downloading(tmp_path):
+def fake_mac_tools(tmp_path: Path, arm64: str = "0") -> str:
+    """A PATH with stand-ins for the macOS commands the installer needs before it downloads."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name, body in {
+        "sw_vers": "echo 14.5",
+        "hdiutil": "exit 1",
+        "uname": 'case "$1" in -m) echo x86_64 ;; *) echo Darwin ;; esac',
+        "sysctl": f"echo {arm64}",
+    }.items():
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    return f"{tools}{os.pathsep}{os.environ['PATH']}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="stand-in commands need POSIX")
+@pytest.mark.parametrize(
+    "arch, arm64, dmg",
+    [
+        ("x86_64", "0", "Freefall-macOS-intel.dmg"),
+        ("arm64", "1", DMG),
+        ("", "0", "Freefall-macOS-intel.dmg"),  # uname says x86_64
+        ("", "1", DMG),  # a translated terminal on Apple silicon
+    ],
+)
+def test_macos_picks_the_dmg_for_the_mac(tmp_path, arch, arm64, dmg):
+    release = tmp_path / "release"
+    release.mkdir()
+    for name in (DMG, "Freefall-macOS-intel.dmg"):
+        (release / name).write_text(name, encoding="utf-8")
+    write_sums(release, {n: "0" * 64 for n in (DMG, "Freefall-macOS-intel.dmg")})
+    dest = tmp_path / "Apps"
+    path = fake_mac_tools(tmp_path, arm64)
+    r = run(tmp_path, release, dest, FREEFALL_OS="Darwin", FREEFALL_ARCH=arch, PATH=path)
+    assert r.returncode != 0 and f"checksum mismatch for {dmg} " in r.stderr, r.stderr
+    assert not dest.exists() and not leftovers(tmp_path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="stand-in commands need POSIX")
+def test_an_intel_mac_never_gets_the_apple_silicon_dmg(tmp_path):
+    # A release from before the Intel DMG existed.
+    release = tmp_path / "release"
+    release.mkdir()
+    (release / DMG).write_text("arm", encoding="utf-8")
+    write_sums(release, {DMG: sha256(release / DMG)})
+    dest = tmp_path / "Apps"
+    path = fake_mac_tools(tmp_path)
+    r = run(tmp_path, release, dest, FREEFALL_OS="Darwin", FREEFALL_ARCH="x86_64", PATH=path)
+    assert r.returncode != 0 and "Freefall-macOS-intel.dmg" in r.stderr
+    assert not dest.exists() and not leftovers(tmp_path)
+
+
+def test_macos_unknown_arch_is_refused_before_downloading(tmp_path):
     release = tmp_path / "no-assets"
     release.mkdir()
     dest = tmp_path / "Apps"
-    r = run(tmp_path, release, dest, FREEFALL_OS="Darwin", FREEFALL_ARCH="x86_64")
-    assert r.returncode != 0 and "Apple silicon" in r.stderr
+    r = run(tmp_path, release, dest, FREEFALL_OS="Darwin", FREEFALL_ARCH="ppc")
+    assert r.returncode != 0 and "no macOS build for ppc" in r.stderr
     assert not dest.exists() and not leftovers(tmp_path)
 
 

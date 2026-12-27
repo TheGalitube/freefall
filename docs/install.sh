@@ -3,7 +3,8 @@
 #
 #   curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
 #
-# macOS 14+: downloads Freefall-macOS.dmg from the latest release of
+# macOS 14+: downloads Freefall-macOS.dmg (Freefall-macOS-intel.dmg on an Intel
+# Mac) from the latest release of
 # https://github.com/walidboulanouar/freefall, checks it against SHA256SUMS from the same release, copies
 # Freefall.app to /Applications (or ~/Applications when /Applications is not
 # writable), clears the download quarantine flag on that app only, and opens it.
@@ -22,6 +23,7 @@ set -eu
 
 REPO='walidboulanouar/freefall'
 DMG_NAME=Freefall-macOS.dmg
+INTEL_DMG_NAME=Freefall-macOS-intel.dmg
 APPIMAGE_NAME=Freefall-linux-x86_64.AppImage
 MSI_NAME=Freefall-windows-x64.msi
 SUMS_NAME=SHA256SUMS
@@ -97,12 +99,13 @@ install_macos() {
   arch=${FREEFALL_ARCH:-$(uname -m)}
   case "$arch" in
     arm64 | aarch64) ;;
-    *)
+    x86_64)
       # uname may report x86_64 in a translated terminal on Apple silicon.
       if [ -n "${FREEFALL_ARCH:-}" ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" != 1 ]; then
-        fail "the macOS installer requires Apple silicon; this machine is $arch"
+        DMG_NAME=$INTEL_DMG_NAME
       fi
       ;;
+    *) fail "no macOS build for $arch" ;;
   esac
 
   ver=$(sw_vers -productVersion 2>/dev/null || echo 0)

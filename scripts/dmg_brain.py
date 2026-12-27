@@ -38,20 +38,38 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.append(str(ROOT / "scripts"))  # when a test loads this file by path
+
+import intel_cryptography  # noqa: E402
 
 # ---------------------------------------------------------------- the pin
-# Bump deliberately: change all four together (the release's SHA256SUMS has
-# the checksum), then rebuild and run scripts/check_dmg.sh.
-RUNTIME = {
-    "python": "3.13.18",
-    "release": "20261124",
-    "asset": "cpython-3.13.18+20261124-aarch64-apple-darwin-install_only_stripped.tar.gz",
-    "sha256": "296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967",
+# Bump deliberately: change every field of both together (the release's
+# SHA256SUMS has the checksums), then rebuild and run scripts/check_dmg.sh.
+# Keyed by `uname -m` of the Mac the DMG is for (and built on).
+RUNTIMES = {
+    "arm64": {
+        "python": "3.13.18",
+        "release": "20261124",
+        "asset": "cpython-3.13.18+20261124-aarch64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967",
+    },
+    "x86_64": {
+        "python": "3.13.18",
+        "release": "20261124",
+        "asset": "cpython-3.13.18+20261124-x86_64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "bb16e167ec9e38368118ce3e43ba2c7852fea2cdba16e1852555a8997747f78a",
+    },
 }
-RUNTIME_URL = (
-    "https://github.com/astral-sh/python-build-standalone/releases/download/"
-    f"{RUNTIME['release']}/{RUNTIME['asset'].replace('+', '%2B')}"
-)
+RUNTIME = RUNTIMES["arm64"]
+
+
+def runtime_url(runtime: dict[str, str]) -> str:
+    return (
+        "https://github.com/astral-sh/python-build-standalone/releases/download/"
+        f"{runtime['release']}/{runtime['asset'].replace('+', '%2B')}"
+    )
+
 
 LOCK = ROOT / "scripts" / "brain-lock.txt"  # every wheel the brain installs, by SHA-256
 # The Windows MSI's brain (clients/windows/packaging/build-msi.ps1): base
@@ -94,14 +112,14 @@ def sha256(path: Path) -> str:
 
 
 # ---------------------------------------------------------------- fetch
-def fetch(cache: Path) -> Path:
-    """The pinned runtime tarball, downloaded once into `cache` and verified
-    on every use. A mismatch deletes the file and stops the build."""
+def fetch_pinned(cache: Path, asset: str, url: str, want: str) -> Path:
+    """A pinned download, fetched once into `cache` and verified on every
+    use. A mismatch deletes the file and stops the build."""
     cache.mkdir(parents=True, exist_ok=True)
-    dest = cache / RUNTIME["asset"]
+    dest = cache / asset
     if not dest.exists():
-        log(f"downloading {RUNTIME['asset']}")
-        with tempfile.TemporaryDirectory(prefix="runtime-", dir=cache) as scratch:
+        log(f"downloading {asset}")
+        with tempfile.TemporaryDirectory(prefix="download-", dir=cache) as scratch:
             tmp = Path(scratch) / dest.name
             # macOS curl uses the system trust store (a python.org or pyenv Python
             # may have no CA bundle); https only, redirects to GitHub's CDN allowed.
@@ -117,20 +135,26 @@ def fetch(cache: Path) -> Path:
                     "2",
                     "-o",
                     str(tmp),
-                    RUNTIME_URL,
+                    url,
                 ],
                 check=True,
             )
             got = sha256(tmp)
-            if got != RUNTIME["sha256"]:
-                raise SystemExit(f"error: {RUNTIME['asset']} has SHA-256 {got}, expected {RUNTIME['sha256']}")
+            if got != want:
+                raise SystemExit(f"error: {asset} has SHA-256 {got}, expected {want}")
             tmp.replace(dest)
     else:
         got = sha256(dest)
-        if got != RUNTIME["sha256"]:
+        if got != want:
             dest.unlink()
-            raise SystemExit(f"error: {RUNTIME['asset']} has SHA-256 {got}, expected {RUNTIME['sha256']}; deleted it")
-    log(f"runtime CPython {RUNTIME['python']} ({RUNTIME['release']}) sha256 ok")
+            raise SystemExit(f"error: {asset} has SHA-256 {got}, expected {want}; deleted it")
+    return dest
+
+
+def fetch(cache: Path, runtime: dict[str, str] = RUNTIME) -> Path:
+    """The pinned runtime tarball for one kind of Mac."""
+    dest = fetch_pinned(cache, runtime["asset"], runtime_url(runtime), runtime["sha256"])
+    log(f"runtime CPython {runtime['python']} ({runtime['release']}) sha256 ok")
     return dest
 
 
@@ -461,8 +485,9 @@ def git_head(root: Path) -> str:
         return ""
 
 
-def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
-    tarball = fetch(cache)
+def stage(app: Path, cache: Path, root: Path = ROOT, arch: str = "arm64") -> Path:
+    runtime = RUNTIMES[arch]
+    tarball = fetch(cache, runtime)
     brain = app / BRAIN_DIR
     shutil.rmtree(brain, ignore_errors=True)
     brain.mkdir(parents=True)
@@ -519,6 +544,14 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
         if out.returncode != 0:
             raise SystemExit(f"error: pip could not {what}:\n{out.stdout[-2000:]}{out.stderr[-4000:]}")
 
+    lock = LOCK
+    if arch == "x86_64":
+        # PyPI has every locked wheel for Intel Macs except cryptography's.
+        lock = work / "wheels.txt"
+        lock.write_text(
+            intel_cryptography.lock_subset(LOCK.read_text(encoding="utf-8"), set(pins) - {"cryptography"}),
+            encoding="utf-8",
+        )
     pip(
         common
         + [
@@ -530,13 +563,29 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
             "--report",
             str(report_path),
             "-r",
-            str(LOCK),
+            str(lock),
         ],
         "install the locked wheels",
     )
     rows = [
         r for r in check_report(json.loads(report_path.read_text(encoding="utf-8")), pins) if r["name"] in runtime_pins
     ]
+    if arch == "x86_64":
+        log(f"building cryptography {pins['cryptography']} from source (static OpenSSL, several minutes)")
+        ssl = intel_cryptography.OPENSSL
+        ssl_tar = fetch_pinned(cache, ssl["asset"], intel_cryptography.OPENSSL_URL, ssl["sha256"])
+        wheel = intel_cryptography.build_wheel(py, ssl_tar, LOCK, cache.parent / "cryptography")
+        pip(common + ["--no-index", str(wheel)], "install the cryptography wheel built here")
+        rows.append(
+            {
+                "name": "cryptography",
+                "version": pins["cryptography"],
+                "sha256": sha256(wheel),
+                "built": f"from the hash-locked source with OpenSSL {ssl['version']}",
+            }
+        )
+        rows.sort(key=lambda r: r["name"])
+        shutil.rmtree(cache.parent / "cryptography", ignore_errors=True)
     pip(common + ["--no-build-isolation", "--no-index", str(project)], "install the brain")
     pip(["-I", "-m", "pip", "check"], "confirm every dependency is installed")
     log(f"brain installed with {len(rows)} hash-locked dependencies")
@@ -577,7 +626,7 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
             script.unlink()  # console scripts carry this build machine's absolute path
 
     manifest = {
-        "runtime": dict(RUNTIME, url=RUNTIME_URL),
+        "runtime": dict(runtime, url=runtime_url(runtime)),
         "python": PY_REL,
         "freefall": {"version": _project_version(root), "commit": git_head(root)},
         "dependencies": rows,
@@ -585,6 +634,8 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
     (brain / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     shutil.rmtree(work, ignore_errors=True)  # manifest.json keeps what the pip report said
     smoke(py)
+    if arch == "x86_64":
+        check_openssl(py, intel_cryptography.OPENSSL["version"])
     return brain
 
 
@@ -703,6 +754,15 @@ def smoke(py: Path) -> None:
     if out.returncode != 0:
         raise SystemExit(f"error: the staged brain did not import:\n{out.stderr[-2000:]}")
     log(f"smoke import ok (Python {out.stdout.strip()}, no outside interpreter)")
+
+
+def check_openssl(py: Path, version: str) -> None:
+    """cryptography uses the OpenSSL we built, not one it found on this machine."""
+    code = "from cryptography.hazmat.backends.openssl import backend; print(backend.openssl_version_text())"
+    out = subprocess.run([py, "-I", "-B", "-c", code], capture_output=True, text=True, cwd="/")
+    if not out.stdout.startswith(f"OpenSSL {version} "):
+        raise SystemExit(f"error: cryptography uses {out.stdout.strip() or out.stderr[-500:]}, expected {version}")
+    log(out.stdout.strip())
 
 
 # ---------------------------------------------------------------- sign
@@ -829,9 +889,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fetch")
     f.add_argument("--cache", type=Path, required=True)
+    f.add_argument("--arch", choices=sorted(RUNTIMES), default="arm64")
     s = sub.add_parser("stage")
     s.add_argument("--app", type=Path, required=True)
     s.add_argument("--cache", type=Path, required=True)
+    s.add_argument("--arch", choices=sorted(RUNTIMES), default="arm64")
     g = sub.add_parser("sign")
     g.add_argument("--app", type=Path, required=True)
     g.add_argument("--identity", default="")
@@ -851,9 +913,9 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(a, name, None) is not None:
             setattr(a, name, getattr(a, name).resolve())
     if a.cmd == "fetch":
-        fetch(a.cache)
+        fetch(a.cache, RUNTIMES[a.arch])
     elif a.cmd == "stage":
-        stage(a.app, a.cache)
+        stage(a.app, a.cache, arch=a.arch)
     elif a.cmd == "sign":
         sign(a.app, a.identity or None, a.work)
     elif a.cmd == "lock":

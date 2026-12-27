@@ -125,12 +125,22 @@ public enum UpdateCheck {
 
     public static let module = ["-m", "freefall.cli", "update"]
 
+    /// The Apple silicon asset by name. An Intel build names none: the brain
+    /// then answers for this computer, and the signed manifest has no Intel
+    /// asset (builds already out refuse a manifest with a platform they do not
+    /// know), so an Intel Mac is never offered the Apple silicon DMG.
+    #if arch(arm64)
+    static let platform = ["--platform", "macos-arm64"]
+    #else
+    static let platform: [String] = []
+    #endif
+
     public static func checkArguments(current: String) -> [String] {
-        module + ["check", "--json", "--current", current, "--platform", "macos-arm64"]
+        module + ["check", "--json", "--current", current] + platform
     }
 
     public static func downloadArguments(current: String, to dir: String) -> [String] {
-        module + ["download", "--json", "--progress", "--current", current, "--platform", "macos-arm64", "--to", dir]
+        module + ["download", "--json", "--progress", "--current", current] + platform + ["--to", dir]
     }
 
     // MARK: - When to check and when to install

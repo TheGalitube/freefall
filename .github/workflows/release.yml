@@ -2,10 +2,11 @@
 # a DRAFT release with them, SHA256SUMS, an SBOM and build provenance
 # attestations. Never publishes: a maintainer reads the draft and publishes it.
 #   Freefall-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh
+#   Freefall-macOS-intel.dmg        the same scripts on an Intel Mac runner
 #   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
 #   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (bundles the
 #                                   pinned python.org embeddable Python, signed by the PSF)
-# The DMG is ad-hoc signed and not notarized until five secrets exist in the
+# The DMGs are ad-hoc signed and not notarized until five secrets exist in the
 # `release` environment: MACOS_CERT_P12 (base64 of the Developer ID
 # Application .p12), MACOS_CERT_PASSWORD, NOTARY_KEY (the App Store Connect
 # .p8 text), NOTARY_KEY_ID and NOTARY_ISSUER. With all five, the app and the
@@ -50,9 +51,16 @@ jobs:
           fi
 
   dmg:
-    name: dmg
+    name: ${{ matrix.name }}
     needs: version
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: dmg, os: macos-latest, out: out/Freefall-macOS.dmg }
+          # GitHub's last Intel image; it goes away in fall 2027.
+          - { name: dmg-intel, os: macos-15-intel, out: out/Freefall-macOS-intel.dmg }
     timeout-minutes: 90
     # The signing and notary secrets live in this environment only (Settings,
     # Environments, release), so no other job or workflow can read them.
@@ -134,6 +142,13 @@ jobs:
           umask 077
           printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
           echo "FREEFALL_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+      # The Intel image defaults to Xcode 16.4; 26.3 is its newest.
+      - name: Xcode and Rust for the Intel DMG (it builds cryptography from source)
+        if: steps.has.outputs.dmg == 'true' && runner.arch == 'X64'
+        run: |
+          echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
       - name: Build Freefall.dmg (ad-hoc unless signing secrets exist)
         if: steps.has.outputs.dmg == 'true'
         # FREEFALL_SIGN_ID comes from the keychain step, which runs only with the
@@ -147,14 +162,16 @@ jobs:
         run: scripts/check_dmg.sh
       - name: Release name
         if: steps.has.outputs.dmg == 'true'
+        env:
+          OUT: ${{ matrix.out }}
         run: |
           mkdir -p out
-          cp dist/Freefall.dmg out/Freefall-macOS.dmg
+          cp dist/Freefall.dmg "$OUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: steps.has.outputs.dmg == 'true'
         with:
-          name: release-dmg
-          path: out/Freefall-macOS.dmg
+          name: release-${{ matrix.name }}
+          path: ${{ matrix.out }}
           if-no-files-found: error
           retention-days: 7
       - name: Remove the keychain and key
