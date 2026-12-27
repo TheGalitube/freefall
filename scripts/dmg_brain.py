@@ -548,10 +548,9 @@ def stage(app: Path, cache: Path, root: Path = ROOT, arch: str = "arm64") -> Pat
     if arch == "x86_64":
         # PyPI has every locked wheel for Intel Macs except cryptography's.
         lock = work / "wheels.txt"
-        lock.write_text(
-            intel_cryptography.lock_subset(LOCK.read_text(encoding="utf-8"), set(pins) - {"cryptography"}),
-            encoding="utf-8",
-        )
+        locked = LOCK.read_text(encoding="utf-8")
+        have_wheels = intel_cryptography.lock_subset(locked, set(pins) - {"cryptography"})
+        lock.write_text(have_wheels, encoding="utf-8")
     pip(
         common
         + [
